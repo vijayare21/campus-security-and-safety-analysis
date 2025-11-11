@@ -1,0 +1,511 @@
+<!-- <!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AgenticAI Campus Security — Dashboard</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#98a0b3;--accent:#60a5fa;--danger:#ff6b6b;--ok:#34d399}
+    body{font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;background:linear-gradient(180deg,#071029 0%, #071821 100%);color:#e6eef8;margin:0;padding:28px}
+    .container{max-width:1100px;margin:0 auto}
+    header{display:flex;gap:16px;align-items:center;justify-content:space-between;margin-bottom:18px}
+    h1{font-size:20px;margin:0}
+    .sub{color:var(--muted);font-size:13px}
+    .controls{display:flex;gap:8px;align-items:center}
+    .btn{background:var(--accent);color:#04243b;border:none;padding:8px 12px;border-radius:8px;font-weight:600;cursor:pointer}
+    .btn.secondary{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted)}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:12px;border:1px solid rgba(255,255,255,0.03);box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    .row{display:flex;gap:8px;align-items:center}
+    .meta{color:var(--muted);font-size:12px}
+    .badge{padding:6px 8px;border-radius:999px;font-weight:700;font-size:12px;display:inline-block}
+    .severity-low{background:#083b1f;color:var(--ok)}
+    .severity-high{background:#401018;color:var(--danger)}
+    .sensor-list{background:rgba(255,255,255,0.02);padding:8px;border-radius:8px;margin-top:8px;font-size:13px}
+    .muted{color:var(--muted)}
+    .actions{display:flex;gap:8px;margin-top:10px}
+    input[type=text]{padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    .small{font-size:12px}
+    footer{color:var(--muted);font-size:12px;margin-top:16px}
+    .empty{padding:28px;text-align:center;color:var(--muted);border:1px dashed rgba(255,255,255,0.03);border-radius:10px}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>AgenticAI Campus Security Dashboard</h1>
+        <div class="sub">Realtime alerts · ingest → fusion → anomaly → notify · MongoDB</div>
+      </div>
+      <div class="controls">
+        <div class="small muted">Auto-refresh</div>
+        <button id="togglePoll" class="btn secondary">Pause</button>
+        <button id="refresh" class="btn">Refresh</button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section>
+        <div id="grid" class="grid"></div>
+        <div id="empty" class="empty" style="display:none">No alerts found.</div>
+      </section>
+    </main>
+
+    <footer>
+      <div>Backend endpoint: <code>GET http://localhost:8300/alerts</code>. Cards update every 5s. Click "Assign" to tag an alert or "Resolve" to close it.</div>
+    </footer>
+  </div>
+
+<script>
+const API_BASE = 'http://localhost:8300';
+let polling = true;
+let pollInterval = 5000;
+let pollHandle = null;
+
+function fmtTs(ts){
+  try{
+    const ms = Math.floor(ts * 1000);
+    return new Date(ms).toLocaleString();
+  }catch(e){return String(ts)}
+}
+
+function scoreToSeverity(score){
+  if(score <= -0.5) return {label:'High', cls:'severity-high'};
+  if(score <= -0.2) return {label:'Medium', cls:'badge'};
+  return {label:'Low', cls:'severity-low'};
+}
+
+async function fetchAlerts(){
+  try{
+    const res = await fetch(`${API_BASE}/alerts`);
+    if(!res.ok) throw new Error('Bad response: '+res.status);
+    const data = await res.json();
+    return Array.isArray(data.alerts) ? data.alerts : [];
+  }catch(err){
+    console.error('fetchAlerts failed', err);
+    return [];
+  }
+}
+
+function makeSensorHtml(s){
+  try{
+    return `<div><strong>${escapeHtml(s.sensor_id || 'sensor')}</strong> · motion_count: ${s.payload?.motion_count ?? '-'} · person_count: ${s.payload?.person_count ?? '-'} · suspicious: ${s.payload?.suspicious_flag ?? '-'}</div>`;
+  }catch(e){return ''}
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>\"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"})[c]);
+}
+
+function renderAlerts(alerts){
+  const grid = document.getElementById('grid');
+  const empty = document.getElementById('empty');
+  grid.innerHTML = '';
+  if(!alerts || alerts.length===0){ empty.style.display='block'; return; }
+  empty.style.display='none';
+
+  alerts.sort((a,b)=> b.timestamp - a.timestamp);
+
+  for(const a of alerts){
+    const card = document.createElement('div'); card.className='card';
+    const ts = fmtTs(a.timestamp || (a.audit?.[0]?.ts ?? ''));
+    const location = a.location ? `${a.location.building || ''}/${a.location.zone||''}` : '—';
+
+    card.innerHTML = `
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:800">Incident: ${escapeHtml(a.incident_id || a._id || '—')}</div>
+          <div class="meta">${escapeHtml(location)} · ${escapeHtml(ts)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="badge ${a.status==='open' ? 'severity-high' : 'severity-low'}">${escapeHtml(a.status || 'open').toUpperCase()}</div>
+          <div style="margin-top:6px;font-size:12px;color:var(--muted)">Score: ${Number(a.anomaly?.score ?? 0).toFixed(3)}</div>
+        </div>
+      </div>
+      <div class="sensor-list">
+        ${(a.sensors||[]).map(makeSensorHtml).join('')}
+      </div>
+      <div style="margin-top:8px;color:var(--muted);font-size:13px">Fused: ${escapeHtml(JSON.stringify(a.fused_features || {}, null, 0)).slice(0,200)}${JSON.stringify(a.fused_features || {}, null, 0).length>200?'...':''}</div>
+      <div class="actions">
+        <input type="text" placeholder="Assign to (guard name)" class="assignInput" />
+        <button class="btn assignBtn">Assign</button>
+        <button class="btn secondary resolveBtn">Resolve</button>
+      </div>
+    `;
+
+    const assignBtn = card.querySelector('.assignBtn');
+    const resolveBtn = card.querySelector('.resolveBtn');
+    const assignInput = card.querySelector('.assignInput');
+
+    assignBtn.addEventListener('click', ()=> doAssign(a, assignInput.value.trim(), card));
+    resolveBtn.addEventListener('click', ()=> doResolve(a, card));
+
+    grid.appendChild(card);
+  }
+}
+
+async function doAssign(alert, assignee, card){
+  if(!assignee){ alert('Please enter a name to assign'); return; }
+  const badge = card.querySelector('.badge');
+  badge.textContent = 'ASSIGNED';
+  badge.className = 'badge';
+  console.log('Assigned', alert._id, '->', assignee);
+}
+
+async function doResolve(alert, card){
+  if(!confirm('Mark this alert as resolved?')) return;
+  const badge = card.querySelector('.badge');
+  badge.textContent = 'RESOLVED';
+  badge.className = 'badge severity-low';
+  console.log('Resolved', alert._id);
+}
+
+async function runPoll(){
+  const alerts = await fetchAlerts();
+  renderAlerts(alerts);
+}
+
+document.getElementById('refresh').addEventListener('click', runPoll);
+const toggle = document.getElementById('togglePoll');
+toggle.addEventListener('click', ()=>{
+  polling = !polling;
+  toggle.textContent = polling ? 'Pause' : 'Resume';
+  polling ? startPolling() : stopPolling();
+});
+
+function startPolling(){ if(pollHandle) clearInterval(pollHandle); pollHandle = setInterval(runPoll, pollInterval); runPoll(); }
+function stopPolling(){ if(pollHandle) clearInterval(pollHandle); pollHandle = null; }
+
+startPolling();
+</script>
+</body>
+</html> -->
+
+
+<!-- 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Campus Safety Dashboard</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f6f9;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+        }
+        #alerts {
+            margin-top: 20px;
+        }
+        .alert {
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 15px;
+            background: white;
+            box-shadow: 0 3px 6px rgba(0,0,0,0.1);
+            position: relative;
+        }
+        .severity-high {
+            border-left: 6px solid red;
+        }
+        .severity-medium {
+            border-left: 6px solid orange;
+        }
+        .severity-low {
+            border-left: 6px solid green;
+        }
+        .button-group {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+        }
+        .action-button {
+            padding: 8px 12px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            margin-left: 8px;
+        }
+        .resolve-button {
+            background-color: #28a745;
+            color: white;
+        }
+        .assign-button {
+            background-color: #007bff;
+            color: white;
+        }
+        /* New classes for state changes */
+        .alert.resolved {
+            background-color: #d4edda;
+            border-left: 6px solid #28a745;
+            opacity: 0.7;
+        }
+        .alert.assigned {
+            background-color: #ffeeba;
+            border-left: 6px solid #ffc107;
+        }
+    </style>
+</head>
+<body>
+    <h1>Campus Safety Dashboard</h1>
+    <button id="pauseButton" onclick="pauseRefresh()">Pause</button>
+    <div id="alerts">Loading alerts...</div>
+
+    <script>
+    // Variable to hold the interval ID, allowing us to pause and resume.
+    let refreshInterval;
+
+    async function loadAlerts() {
+        try {
+            // Your existing fetch code
+            let response = await fetch("http://localhost:8300/alerts");
+            if (!response.ok) {
+                throw new Error("API request failed: " + response.status);
+            }
+            let data = await response.json(); // data is an array
+            let container = document.getElementById("alerts");
+            container.innerHTML = "";
+
+            if (data.length === 0) {
+                container.innerHTML = "<p>No anomalies detected ✅</p>";
+                return;
+            }
+
+            data.forEach(alert => {
+                let div = document.createElement("div");
+                div.classList.add("alert");
+
+                // severity coloring
+                if (alert.severity === "High") div.classList.add("severity-high");
+                else if (alert.severity === "Medium") div.classList.add("severity-medium");
+                else div.classList.add("severity-low");
+
+                div.innerHTML = `
+                    <b>Type:</b> ${alert.type || "Unknown"} <br>
+                    <b>Severity:</b> ${alert.severity || "N/A"} <br>
+                    <b>Location:</b> ${alert.location || "Unknown"} <br>
+                    <b>Time:</b> ${alert.timestamp || "N/A"} <br>
+                    <b>Score:</b> ${alert.score ? alert.score.toFixed(2) : "N/A"} <br>
+                `;
+                container.appendChild(div);
+            });
+
+        } catch (err) {
+            console.error("Error loading alerts:", err);
+            document.getElementById("alerts").innerHTML = "<p style='color:red'>Error loading alerts.</p>";
+        }
+    }
+
+    // New functions to control the refresh timer.
+    function startRefresh() {
+        // Start the timer and store its ID.
+        refreshInterval = setInterval(loadAlerts, 5000);
+        document.getElementById("pauseButton").innerText = "Pause";
+        document.getElementById("pauseButton").onclick = pauseRefresh;
+    }
+
+    function pauseRefresh() {
+        // Stop the timer using its ID.
+        clearInterval(refreshInterval);
+        document.getElementById("pauseButton").innerText = "Resume";
+        document.getElementById("pauseButton").onclick = startRefresh;
+    }
+
+    // Initialize the dashboard and start the refresh cycle immediately.
+    loadAlerts();
+    startRefresh();
+</script>
+</body>
+</html> -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Campus Safety Dashboard</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f6f9;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+        }
+        #alerts {
+            margin-top: 20px;
+        }
+        .alert {
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 15px;
+            background: white;
+            box-shadow: 0 3px 6px rgba(0,0,0,0.1);
+            position: relative;
+        }
+        .severity-high {
+            border-left: 6px solid red;
+        }
+        .severity-medium {
+            border-left: 6px solid orange;
+        }
+        .severity-low {
+            border-left: 6px solid green;
+        }
+        .button-group {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+        }
+        .action-button {
+            padding: 8px 12px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            margin-left: 8px;
+        }
+        .resolve-button {
+            background-color: #28a745;
+            color: white;
+        }
+        .assign-button {
+            background-color: #007bff;
+            color: white;
+        }
+        /* New classes for state changes */
+        .alert.resolved {
+            background-color: #d4edda;
+            border-left: 6px solid #28a745;
+            opacity: 0.7;
+        }
+        .alert.assigned {
+            background-color: #ffeeba;
+            border-left: 6px solid #ffc107;
+        }
+    </style>
+</head>
+<body>
+    <h1>Campus Safety Dashboard</h1>
+    <div id="alerts">Loading alerts...</div>
+
+    <script>
+        // Placeholder for alerts. In a real app, this would be updated from the server.
+        let campusAlerts = [];
+
+        async function loadAlerts() {
+            try {
+                let response = await fetch("http://localhost:8300/alerts");
+                if (!response.ok) {
+                    throw new Error("API request failed: " + response.status);
+                }
+                
+                campusAlerts = await response.json();
+                renderAlerts();
+
+            } catch (err) {
+                console.error("Error loading alerts:", err);
+                document.getElementById("alerts").innerHTML = "<p style='color:red'>Error loading alerts.</p>";
+            }
+        }
+
+        function renderAlerts() {
+            let container = document.getElementById("alerts");
+            container.innerHTML = "";
+
+            if (campusAlerts.length === 0) {
+                container.innerHTML = "<p>No anomalies detected ✅</p>";
+                return;
+            }
+
+            campusAlerts.forEach(alert => {
+                let div = document.createElement("div");
+                div.id = "alert-" + alert.id; // Assign a unique ID to each alert element
+                div.classList.add("alert");
+
+                // severity coloring
+                if (alert.severity === "High") div.classList.add("severity-high");
+                else if (alert.severity === "Medium") div.classList.add("severity-medium");
+                else div.classList.add("severity-low");
+
+                // Add classes for resolved/assigned states
+                if (alert.status === "resolved") {
+                    div.classList.add("resolved");
+                } else if (alert.status === "assigned") {
+                    div.classList.add("assigned");
+                }
+
+                div.innerHTML = `
+                    <b>Type:</b> ${alert.type || "Unknown"} <br>
+                    <b>Severity:</b> ${alert.severity || "N/A"} <br>
+                    <b>Location:</b> ${alert.location || "Unknown"} <br>
+                    <b>Time:</b> ${alert.timestamp || "N/A"} <br>
+                    <b>Score:</b> ${alert.score ? alert.score.toFixed(2) : "N/A"} <br>
+                    ${alert.status === "assigned" ? `<b>Assigned To:</b> ${alert.assignedTo || "N/A"}` : ''}
+                    <div class="button-group">
+                        <button class="action-button resolve-button" onclick="resolveAlert('${alert.id}')">Resolve</button>
+                        <button class="action-button assign-button" onclick="assignAlert('${alert.id}')">Assign</button>
+                    </div>
+                `;
+                container.appendChild(div);
+            });
+        }
+        
+        function resolveAlert(id) {
+            const alertElement = document.getElementById("alert-" + id);
+            if (alertElement) {
+                // Find the alert in our data array and update its status
+                const alertData = campusAlerts.find(a => a.id === id);
+                if (alertData) {
+                    alertData.status = "resolved";
+                    alertData.assignedTo = null; // Unassign if it was assigned
+                }
+
+                // Add the resolved class and remove the assigned one
+                alertElement.classList.remove("assigned");
+                alertElement.classList.add("resolved");
+                
+                // You would send an API call to update the server here
+                alert("Alert has been marked as resolved!");
+            }
+        }
+
+        function assignAlert(id) {
+            const assignee = prompt("Who would you like to assign this alert to?");
+            if (assignee) {
+                const alertElement = document.getElementById("alert-" + id);
+                if (alertElement) {
+                     // Find the alert in our data array and update its status and assignee
+                    const alertData = campusAlerts.find(a => a.id === id);
+                    if (alertData) {
+                        alertData.status = "assigned";
+                        alertData.assignedTo = assignee;
+                    }
+
+                    // Add the assigned class and remove the resolved one
+                    alertElement.classList.remove("resolved");
+                    alertElement.classList.add("assigned");
+                    
+                    // You would send an API call to update the server here
+                    alert(`Alert has been assigned to ${assignee}.`);
+                    
+                    // Refresh the display to show the assigned name
+                    renderAlerts();
+                }
+            }
+        }
+
+        // Initialize the dashboard
+        loadAlerts();
+        setInterval(loadAlerts, 5000); // refresh every 5 seconds
+    </script>
+</body>
+</html>

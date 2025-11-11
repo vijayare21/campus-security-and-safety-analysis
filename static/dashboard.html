@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Campus Safety Dashboard</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f6f9;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+        }
+        #alerts {
+            margin-top: 20px;
+        }
+        .alert {
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 15px;
+            background: white;
+            box-shadow: 0 3px 6px rgba(0,0,0,0.1);
+        }
+        .severity-high {
+            border-left: 6px solid red;
+        }
+        .severity-medium {
+            border-left: 6px solid orange;
+        }
+        .severity-low {
+            border-left: 6px solid green;
+        }
+    </style>
+</head>
+<body>
+    <h1>Campus Safety Dashboard</h1>
+    <div id="alerts">Loading alerts...</div>
+
+    <script>
+        async function loadAlerts() {
+            try {
+                let response = await fetch("http://localhost:8300/alerts");
+                if (!response.ok) {
+                    throw new Error("API request failed: " + response.status);
+                }
+
+                let data = await response.json(); // data is an array
+                let container = document.getElementById("alerts");
+                container.innerHTML = "";
+
+                if (data.length === 0) {
+                    container.innerHTML = "<p>No anomalies detected ✅</p>";
+                    return;
+                }
+
+                data.forEach(alert => {
+                    let div = document.createElement("div");
+                    div.classList.add("alert");
+
+                    // severity coloring
+                    if (alert.severity === "High") div.classList.add("severity-high");
+                    else if (alert.severity === "Medium") div.classList.add("severity-medium");
+                    else div.classList.add("severity-low");
+
+                    div.innerHTML = `
+                        <b>Type:</b> ${alert.type || "Unknown"} <br>
+                        <b>Severity:</b> ${alert.severity || "N/A"} <br>
+                        <b>Location:</b> ${alert.location || "Unknown"} <br>
+                        <b>Time:</b> ${alert.timestamp || "N/A"} <br>
+                        <b>Score:</b> ${alert.score ? alert.score.toFixed(2) : "N/A"} <br>
+                    `;
+                    container.appendChild(div);
+                });
+
+            } catch (err) {
+                console.error("Error loading alerts:", err);
+                document.getElementById("alerts").innerHTML = "<p style='color:red'>Error loading alerts.</p>";
+            }
+        }
+
+        loadAlerts();
+        setInterval(loadAlerts, 5000); // refresh every 5 seconds
+    </script>
+</body>
+</html>
+
+
+
+<!-- <!DOCTYPE html>
+<html>
+<head>
+    <title>Campus Safety Dashboard</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <h1>Campus Safety Dashboard</h1>
+    <div id="alerts"></div>
+
+    <script>
+        async function loadAlerts() {
+            let response = await fetch("/alerts");
+            let data = await response.json();
+            let container = document.getElementById("alerts");
+            container.innerHTML = "";
+            data.alerts.forEach(alert => {
+                let item = document.createElement("div");
+                item.innerHTML = `
+                    <b>Type:</b> ${alert.type} <br>
+                    <b>Severity:</b> ${alert.severity} <br>
+                    <b>Location:</b> ${alert.location} <br>
+                    <b>Time:</b> ${alert.timestamp} <br><hr>
+                `;
+                container.appendChild(item);
+            });
+        }
+
+        loadAlerts();
+        setInterval(loadAlerts, 5000); // auto-refresh every 5s
+    </script>
+</body>
+</html> -->
